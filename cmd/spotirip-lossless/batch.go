@@ -9,11 +9,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
 	extmetadatapb "github.com/devgianlu/go-librespot/proto/spotify/extendedmetadata"
 	metadatapb "github.com/devgianlu/go-librespot/proto/spotify/metadata"
 	"github.com/devgianlu/go-librespot/session"
+	"github.com/devgianlu/go-librespot/spclient"
 )
 
 type batchResult struct {
@@ -28,19 +30,75 @@ type playlistInfo struct {
 	name string
 }
 
+var sharedSearchClient = newSearchClient()
+
+func resolveSearchLink(ctx context.Context, sp *spclient.Spclient, client *http.Client, options cliOptions) (string, error) {
+	ui.Info("Searching Spotify for %q...", options.searchQuery)
+	results, err := sharedSearchClient.SearchTracks(ctx, sp, client, options.searchQuery, options.searchLimit)
+	if err != nil {
+		return "", err
+	}
+	chosen, err := chooseSearchResult(options.searchQuery, results, options.pickSearch)
+	if err != nil {
+		return "", err
+	}
+	ui.Info("Matched: %s — %s (%s)", chosen.ArtistString(), chosen.Name, chosen.DurationString())
+	if err := humanPause(ctx, 400*time.Millisecond, 800*time.Millisecond); err != nil {
+		return "", err
+	}
+	return chosen.URL, nil
+}
+
 func resolveLinks(ctx context.Context, options cliOptions) ([]string, *playlistInfo, error) {
+	if options.searchQuery != "" {
+		sess, client, err := openSession(ctx, options)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer sess.Close()
+		trackURL, err := resolveSearchLink(ctx, sess.Spclient(), client, options)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []string{trackURL}, nil, nil
+	}
 	if info, err := os.Stat(options.link); err == nil && info.Mode().IsRegular() {
 		data, err := os.ReadFile(options.link)
 		if err != nil {
 			return nil, nil, err
 		}
 		var links []string
+		var searchSess *session.Session
+		var searchHTTP *http.Client
+		defer func() {
+			if searchSess != nil {
+				searchSess.Close()
+			}
+		}()
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
 			nested := options
+			if looksLikeSearchQuery(line) {
+				if _, statErr := os.Stat(line); errors.Is(statErr, os.ErrNotExist) {
+					if searchSess == nil {
+						searchSess, searchHTTP, err = openSession(ctx, options)
+						if err != nil {
+							return nil, nil, err
+						}
+					}
+					nested.searchQuery = line
+					nested.link = ""
+					trackURL, err := resolveSearchLink(ctx, searchSess.Spclient(), searchHTTP, nested)
+					if err != nil {
+						return nil, nil, fmt.Errorf("%s: %w", line, err)
+					}
+					links = append(links, trackURL)
+					continue
+				}
+			}
 			nested.link = line
 			resolved, _, err := resolveLinks(ctx, nested)
 			if err != nil {
@@ -191,7 +249,10 @@ func uniqueTrackLinks(links []string) []string {
 
 func run(ctx context.Context, options cliOptions) error {
 	kind, id := splitSpotifyLink(options.link)
-	if kind == "" {
+	if options.searchQuery != "" {
+		kind = "search"
+		id = "<redacted>"
+	} else if kind == "" {
 		kind = "file"
 		id = "<redacted>"
 	}
@@ -228,7 +289,7 @@ func run(ctx context.Context, options cliOptions) error {
 		}
 		links = filterDuplicateLinks(links, index)
 		if len(links) == 0 {
-			fmt.Println("All existing files will be skipped")
+			ui.Info("All existing files will be skipped")
 			if playlist != nil {
 				return savePlaylist(options.outputDir, playlist, allLinks, paths)
 			}
@@ -247,6 +308,11 @@ func run(ctx context.Context, options cliOptions) error {
 	}
 	licenseCtx, cancelLicenses := context.WithCancel(ctx)
 	defer cancelLicenses()
+	ui.Panel("Batch Download", []string{
+		fmt.Sprintf("Tracks:  %d", len(links)),
+		fmt.Sprintf("Workers: %d", workers),
+		fmt.Sprintf("Output:  %s", options.outputDir),
+	})
 	var rateLimited atomic.Bool
 	jobs := make(chan string)
 	results := make(chan batchResult, len(links))
@@ -263,13 +329,22 @@ func run(ctx context.Context, options cliOptions) error {
 					sess.Close()
 				}
 			}()
+			handled := 0
 			for link := range jobs {
 				if rateLimited.Load() {
 					results <- batchResult{link: link, err: errNotStarted}
 					continue
 				}
+				if handled > 0 {
+					if err := humanPause(ctx, 350*time.Millisecond, 750*time.Millisecond); err != nil {
+						results <- batchResult{link: link, err: err}
+						continue
+					}
+				}
+				handled++
 				jobOptions := options
 				jobOptions.link = link
+				jobOptions.inBatch = workers > 1
 				if sess == nil && sessionErr == nil {
 					sess, client, sessionErr = openSession(ctx, options)
 				}
@@ -304,8 +379,15 @@ func run(ctx context.Context, options cliOptions) error {
 	close(results)
 	var failures []string
 	received, succeeded, notStarted := 0, 0, 0
+	var batchBar *progressBar
+	if workers > 1 && len(links) > 1 {
+		batchBar = ui.NewItemProgress("Batch", len(links))
+	}
 	for result := range results {
 		received++
+		if batchBar != nil {
+			batchBar.Set(int64(received))
+		}
 		if result.path != "" {
 			paths[result.link] = result.path
 		}
@@ -319,12 +401,18 @@ func run(ctx context.Context, options cliOptions) error {
 		}
 		failures = append(failures, fmt.Sprintf("%s: %v", result.link, result.err))
 	}
-	notStarted += len(links) - received
-	fmt.Printf("Downloads completed: %d succeeded, %d failed", succeeded, len(failures))
-	if notStarted > 0 {
-		fmt.Printf(", %d not started", notStarted)
+	if batchBar != nil {
+		batchBar.Finish()
 	}
-	fmt.Println()
+	notStarted += len(links) - received
+	summaryLines := []string{
+		fmt.Sprintf("Succeeded: %d", succeeded),
+		fmt.Sprintf("Failed:    %d", len(failures)),
+	}
+	if notStarted > 0 {
+		summaryLines = append(summaryLines, fmt.Sprintf("Not started: %d", notStarted))
+	}
+	ui.Panel("Batch Summary", summaryLines)
 	if playlist != nil {
 		if err := savePlaylist(options.outputDir, playlist, allLinks, paths); err != nil {
 			failures = append(failures, err.Error())

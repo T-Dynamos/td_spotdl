@@ -358,6 +358,7 @@ func downloadProfile(ctx context.Context, client *http.Client, manifest *videoMa
 	var workers sync.WaitGroup
 	workers.Add(min(4, len(items)))
 	completed := 0
+	bar := ui.NewItemProgress(profile.MimeType, len(items))
 	for range min(4, len(items)) {
 		go func() {
 			defer workers.Done()
@@ -375,9 +376,7 @@ func downloadProfile(ctx context.Context, client *http.Client, manifest *videoMa
 				}
 				progressMu.Lock()
 				completed++
-				if completed%10 == 0 || completed == len(items) {
-					fmt.Printf("\r  %s %d%%", profile.MimeType, completed*100/len(items))
-				}
+				bar.Set(int64(completed))
 				progressMu.Unlock()
 			}
 		}()
@@ -388,9 +387,7 @@ func downloadProfile(ctx context.Context, client *http.Client, manifest *videoMa
 		return err
 	default:
 	}
-	progressMu.Lock()
-	fmt.Println()
-	progressMu.Unlock()
+	bar.Finish()
 	if err := assembleSegments(path, items); err != nil {
 		return err
 	}
@@ -459,7 +456,7 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Video: %dx%d, %.1f Mbit/s; AAC: %.0f kbit/s\n", video.VideoWidth, video.VideoHeight, float64(video.MaxBitrate)/1e6, float64(audio.MaxBitrate)/1000)
+	ui.Info("Video: %dx%d, %.1f Mbit/s; AAC: %.0f kbit/s", video.VideoWidth, video.VideoHeight, float64(video.MaxBitrate)/1e6, float64(audio.MaxBitrate)/1000)
 	encryption, err := manifest.encryption()
 	if err != nil {
 		return err
@@ -496,7 +493,7 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 	}
 	downloadClient := *client
 	downloadClient.Timeout = 0
-	fmt.Println("Downloading video and audio tracks ...")
+	ui.Info("Downloading video and audio tracks ...")
 	var progressMu sync.Mutex
 	if err := runTwo(
 		func() error {
@@ -520,7 +517,7 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 	}
 	cover, err := downloadCover(ctx, client, track, options.outputDir)
 	if err != nil {
-		fmt.Printf("Warning: could not download cover: %v\n", err)
+		ui.Warn("Could not download cover: %v", err)
 		cover = ""
 	}
 	if cover != "" {
@@ -533,9 +530,9 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 		if err := verifyMedia(ctx, outputPath); err != nil {
 			return err
 		}
-		fmt.Printf("Validated: %s\n", outputPath)
+		ui.Success("Validated: %s", outputPath)
 	}
-	fmt.Printf("Video completed: %s\n", outputPath)
+	ui.Success("Video completed: %s", outputPath)
 	return nil
 }
 

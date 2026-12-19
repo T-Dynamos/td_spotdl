@@ -22,7 +22,10 @@ func openSession(ctx context.Context, options cliOptions) (*session.Session, *ht
 	} else {
 		auth = session.DeviceAuthCredentials{OnCode: func(code *session.DeviceAuthCode) {
 			if code != nil {
-				fmt.Printf("Open this URL to sign in: %s\nCode: %s\n", code.VerificationUrl, code.UserCode)
+				ui.Panel("Spotify Sign-In", []string{
+					fmt.Sprintf("Open: %s", code.VerificationUrl),
+					fmt.Sprintf("Code: %s", code.UserCode),
+				})
 			}
 		}}
 	}
@@ -48,7 +51,7 @@ func openSession(ctx context.Context, options cliOptions) (*session.Session, *ht
 			return nil, nil, fmt.Errorf("saving credentials: %w", err)
 		}
 	}
-	fmt.Printf("Signed in as %s\n", sess.Username())
+	ui.Success("Signed in as %s", sess.Username())
 	options.debug.Printf("session_authenticated")
 	return sess, client, nil
 }

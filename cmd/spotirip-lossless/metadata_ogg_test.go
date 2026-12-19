@@ -119,7 +119,7 @@ func TestEmbedOggMetadataReplacesTagsAndDropsTrailingData(t *testing.T) {
 		Album:  &metadatapb.Album{Name: ptr("Album"), Artist: []*metadatapb.Artist{{Name: ptr("Album Artist")}}},
 		Artist: []*metadatapb.Artist{{Name: ptr("Artist")}},
 	}
-	if err := embedOggMetadata(path, "", track, "https://open.spotify.com/track/0"); err != nil {
+	if err := embedOggMetadataWithLyrics(path, "", "[00:01.00] Hello\n", track, "https://open.spotify.com/track/0"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -143,6 +143,7 @@ func TestEmbedOggMetadataReplacesTagsAndDropsTrailingData(t *testing.T) {
 	expected := []string{
 		"TITLE=New Title", "ARTIST=Artist", "ALBUM=Album", "ALBUMARTIST=Album Artist",
 		"TRACKNUMBER=3", "SPOTIFY_URL=https://open.spotify.com/track/0", "ENCODER=test",
+		"LYRICS=[00:01.00] Hello\n",
 	}
 	for _, comment := range expected {
 		if !bytes.Contains(packet, []byte(comment)) {

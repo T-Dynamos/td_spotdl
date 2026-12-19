@@ -17,7 +17,7 @@ func renderOutputPath(options cliOptions, track *metadatapb.Track, extension str
 	}
 	template := options.outputTemplate
 	if template == "" {
-		template = "{artist}/{album}/{track} - {title}.{ext}"
+		template = "{artist} - {title}.{ext}"
 	}
 	trackNumber := strconv.Itoa(int(track.GetNumber()))
 	discNumber := strconv.Itoa(int(track.GetDiscNumber()))

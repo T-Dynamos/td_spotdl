@@ -98,7 +98,7 @@ func findVorbisComment(pages []oggPage) (oggPacketLocation, []byte, error) {
 	return location, nil, fmt.Errorf("Vorbis comment packet not found")
 }
 
-func buildVorbisComment(original []byte, track *metadatapb.Track, link string, picture []byte) ([]byte, error) {
+func buildVorbisComment(original []byte, track *metadatapb.Track, link string, picture []byte, lyricsText string) ([]byte, error) {
 	if len(original) < 8 {
 		return nil, fmt.Errorf("invalid Vorbis comment packet")
 	}
@@ -126,6 +126,9 @@ func buildVorbisComment(original []byte, track *metadatapb.Track, link string, p
 	updates := trackTags(track, link)
 	if len(picture) > 0 {
 		updates["METADATA_BLOCK_PICTURE"] = base64.StdEncoding.EncodeToString(picture)
+	}
+	if strings.TrimSpace(lyricsText) != "" {
+		updates["LYRICS"] = lyricsText
 	}
 	filtered := comments[:0]
 	for _, comment := range comments {
@@ -249,6 +252,10 @@ func encodeOggPage(page oggPage) []byte {
 }
 
 func embedOggMetadata(path, coverPath string, track *metadatapb.Track, link string) error {
+	return embedOggMetadataWithLyrics(path, coverPath, "", track, link)
+}
+
+func embedOggMetadataWithLyrics(path, coverPath, lyricsText string, track *metadatapb.Track, link string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -269,7 +276,7 @@ func embedOggMetadata(path, coverPath string, track *metadatapb.Track, link stri
 		}
 		picture = flacPicture(cover)
 	}
-	updated, err := buildVorbisComment(packet, track, link, picture)
+	updated, err := buildVorbisComment(packet, track, link, picture, lyricsText)
 	if err != nil {
 		return err
 	}

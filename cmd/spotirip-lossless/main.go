@@ -38,6 +38,12 @@ type credentials struct {
 type cliOptions struct {
 	outputDir      string
 	credentialPath string
+	configPath     string
+	initConfig     bool
+	inBatch        bool
+	searchQuery    string
+	searchLimit    int
+	pickSearch     bool
 	link           string
 	selectFormat   bool
 	video          bool
@@ -99,6 +105,11 @@ func (c *credentials) save(path string) error {
 	data, err := json.Marshal(c)
 	if err != nil {
 		return err
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
 		return err
@@ -343,14 +354,14 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 	fresh := choice.index != start
 	if len(choice.tried) > 0 {
 		refused := strings.Join(choice.tried, ", ")
-		fmt.Printf("Spotify refused %s for this track; using %s instead.\n", refused, audioDescription(selected))
+		ui.Info("Spotify refused %s for this track; using %s instead.", refused, audioDescription(selected))
 		options.debug.Printf("format_fallback refused=%q selected=%s", refused, file.GetFormat())
 	}
 	bitrate := int64(selected.AverageBitrate)
 	if bitrate == 0 {
 		bitrate = nominalAudioBitrate(file.GetFormat())
 	}
-	fmt.Printf("Audio file %x (%s, %d bit/s)\n", file.FileId, file.Format.String(), bitrate)
+	ui.Info("Audio file %x (%s, %d bit/s)", file.FileId, file.Format.String(), bitrate)
 
 	resolved, err := sp.ResolveStorageInteractive(ctx, file.FileId, file.Format, false)
 	if err != nil {
@@ -481,9 +492,21 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 		if engine != nil {
 			writer = &ctrWriter{writer: out, engine: engine, offset: uint64(resumeOffset)}
 		}
+		var bar *progressBar
+		if !options.inBatch {
+			var totalBytes int64
+			if resp.ContentLength > 0 {
+				totalBytes = resumeOffset + resp.ContentLength
+			}
+			bar = ui.NewByteProgress(file.Format.String(), totalBytes, resumeOffset)
+			writer = &progressWriter{writer: writer, bar: bar}
+		}
 		_, err = io.CopyBuffer(writer, resp.Body, make([]byte, 256*1024))
 		resp.Body.Close()
 		if err == nil {
+			if bar != nil {
+				bar.Finish()
+			}
 			if err := out.Sync(); err != nil {
 				return err
 			}
@@ -499,28 +522,37 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 			if err := os.Rename(partPath, outputPath); err != nil {
 				return err
 			}
-			fmt.Printf("Audio completed: %s\n", outputPath)
+			ui.Success("Audio completed: %s", outputPath)
 			if savedPath != nil {
 				*savedPath = outputPath
 			}
-			if err := embedMetadata(ctx, client, track, options.link, outputPath, outputDir); err != nil {
-				fmt.Printf("Warning: could not embed metadata/cover: %v\n", err)
-			}
+			var lyricsText, lyricsExt string
 			if options.lyrics && kind != "episode" {
-				lyricsPath, err := downloadLyrics(ctx, client, track, outputPath)
+				lyricsText, lyricsExt, err = fetchLyrics(ctx, client, track)
 				if err != nil {
-					fmt.Printf("Warning: could not download lyrics: %v\n", err)
-				} else if lyricsPath != "" {
-					fmt.Printf("Lyrics completed: %s\n", lyricsPath)
+					ui.Warn("Could not download lyrics: %v", err)
+				}
+			}
+			if err := embedMetadata(ctx, client, track, options.link, outputPath, outputDir, lyricsText); err != nil {
+				ui.Warn("Could not embed metadata/cover: %v", err)
+			}
+			if options.lyrics && kind != "episode" && err == nil {
+				if lyricsText != "" {
+					lyricsPath, writeErr := writeLyricsFile(outputPath, lyricsText, lyricsExt)
+					if writeErr != nil {
+						ui.Warn("Could not write lyrics file: %v", writeErr)
+					} else {
+						ui.Success("Lyrics embedded and saved: %s", lyricsPath)
+					}
 				} else {
-					fmt.Println("No lyrics found on LRCLIB")
+					ui.Info("No lyrics found on LRCLIB")
 				}
 			}
 			if options.verify {
 				if err := verifyMedia(ctx, outputPath); err != nil {
 					return err
 				}
-				fmt.Printf("Validated: %s\n", outputPath)
+				ui.Success("Validated: %s", outputPath)
 			}
 			if options.video {
 				if err := downloadVideo(ctx, sp, client, track, options); err != nil {
@@ -609,7 +641,31 @@ func normalizeAudio(path string, format metadatapb.AudioFile_Format) error {
 func ptr[T any](value T) *T { return &value }
 
 func parseArguments(args []string) (cliOptions, error) {
-	options := cliOptions{outputDir: "downloads", credentialPath: ".spotify-credentials.json", concurrent: 2, onDuplicate: "skip", audioQuality: "best"}
+	configPath, explicitConfig, err := findConfigFlag(args)
+	if err != nil {
+		return cliOptions{}, err
+	}
+	options := cliOptions{
+		outputDir:    ".",
+		configPath:   configPath,
+		concurrent:   2,
+		onDuplicate:  "skip",
+		audioQuality: "best",
+		searchLimit:  defaultSearchLimit,
+	}
+	cfg, foundConfig, err := loadUserConfig(configPath)
+	if err != nil {
+		return options, err
+	}
+	if foundConfig {
+		applyUserConfig(&options, cfg)
+	}
+	if options.credentialPath == "" {
+		options.credentialPath = resolveDefaultCredentialPath()
+	}
+	if options.wvdPath == "" {
+		options.wvdPath = resolveDefaultWVDPath()
+	}
 	positionalOnly := false
 	for i := 0; i < len(args); i++ {
 		argument := args[i]
@@ -630,6 +686,8 @@ func parseArguments(args []string) (cliOptions, error) {
 			options.help = true
 		case argument == "--select":
 			options.selectFormat = true
+		case argument == "--pick":
+			options.pickSearch = true
 		case argument == "--video":
 			options.video = true
 		case argument == "--video-only":
@@ -647,6 +705,16 @@ func parseArguments(args []string) (cliOptions, error) {
 			options.selfUpdate = true
 		case argument == "--version":
 			options.showVersion = true
+		case argument == "--init-config":
+			options.initConfig = true
+		case argument == "--config":
+			if i+1 >= len(args) {
+				return options, fmt.Errorf("--config requires a file path")
+			}
+			i++
+			options.configPath = expandHomePath(args[i])
+		case strings.HasPrefix(argument, "--config="):
+			options.configPath = expandHomePath(strings.TrimPrefix(argument, "--config="))
 		case argument == "--update-manifest":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("--update-manifest requires a URL")
@@ -659,7 +727,7 @@ func parseArguments(args []string) (cliOptions, error) {
 			}
 			i++
 			options.debugLog = args[i]
-		case argument == "--concurrent" || argument == "--limit" || argument == "--video-quality":
+		case argument == "--concurrent" || argument == "--limit" || argument == "--video-quality" || argument == "--search-limit":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("%s requires a value", argument)
 			}
@@ -676,6 +744,11 @@ func parseArguments(args []string) (cliOptions, error) {
 				options.limit = number
 			case "--video-quality":
 				options.videoQuality = number
+			case "--search-limit":
+				if number > maxSearchLimit {
+					number = maxSearchLimit
+				}
+				options.searchLimit = number
 			}
 		case argument == "--on-duplicate":
 			if i+1 >= len(args) {
@@ -705,6 +778,16 @@ func parseArguments(args []string) (cliOptions, error) {
 			}
 			i++
 			options.outputTemplate = args[i]
+		case argument == "-s" || argument == "--search":
+			if i+1 >= len(args) {
+				return options, fmt.Errorf("%s requires a search query", argument)
+			}
+			i++
+			options.searchQuery = args[i]
+		case strings.HasPrefix(argument, "-s="):
+			options.searchQuery = strings.TrimPrefix(argument, "-s=")
+		case strings.HasPrefix(argument, "--search="):
+			options.searchQuery = strings.TrimPrefix(argument, "--search=")
 		case argument == "-o" || argument == "--output" || argument == "-credentials" || argument == "--credentials" || argument == "--wvd":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("%s requires a value", argument)
@@ -741,11 +824,20 @@ func parseArguments(args []string) (cliOptions, error) {
 			options.link = argument
 		}
 	}
-	if options.selfTest && options.link == "" {
+	if explicitConfig && !foundConfig && !options.initConfig {
+		return options, fmt.Errorf("config file not found: %s", configPath)
+	}
+	if options.searchQuery == "" && options.link != "" && looksLikeSearchQuery(options.link) {
+		if _, statErr := os.Stat(options.link); errors.Is(statErr, os.ErrNotExist) {
+			options.searchQuery = options.link
+			options.link = ""
+		}
+	}
+	if options.selfTest && options.link == "" && options.searchQuery == "" {
 		options.link = "https://open.spotify.com/track/5HNCy40Ni5BZJFw1TKzRsC"
 	}
-	if !options.help && !options.selfUpdate && !options.showVersion && options.link == "" {
-		return options, fmt.Errorf("Spotify link is required")
+	if !options.help && !options.selfUpdate && !options.showVersion && !options.initConfig && options.link == "" && options.searchQuery == "" {
+		return options, fmt.Errorf("Spotify link or search query is required")
 	}
 	if err := validateDebugLogPath(options); err != nil {
 		return options, err
@@ -754,13 +846,18 @@ func parseArguments(args []string) (cliOptions, error) {
 }
 
 func printUsage(writer io.Writer) {
-	fmt.Fprintln(writer, "Usage: spotirip-lossless [-o downloads] [--select] [--video] <Spotify-Song-Link>")
+	fmt.Fprintln(writer, "Usage: spotirip-lossless [-o .] [-s \"Artist - Song\"] [--select] [--video] <Spotify-Link-Or-Query>")
+	fmt.Fprintln(writer, "  -s, --search   Search Spotify and download the best matching track")
+	fmt.Fprintln(writer, "  --pick         Interactively choose from top search results")
+	fmt.Fprintln(writer, "  --search-limit Number of search results to fetch (1-10, default: 5)")
 	fmt.Fprintln(writer, "  --select       Interactively select the audio format")
 	fmt.Fprintln(writer, "  --video        Also download the available music video")
 	fmt.Fprintln(writer, "  --video-only   Download only the music video")
 	fmt.Fprintln(writer, "  --wvd          Widevine device file for --video")
-	fmt.Fprintln(writer, "  -o, --output   Output directory")
-	fmt.Fprintln(writer, "  --credentials  Credential file path")
+	fmt.Fprintln(writer, "  -o, --output   Output directory (default: .)")
+	fmt.Fprintln(writer, "  --credentials  Credential file path (default: ~/.local/share/spotirip-lossless/credentials.json)")
+	fmt.Fprintln(writer, "  --config FILE  Config file path (default: ~/.config/spotirip-lossless/config.json)")
+	fmt.Fprintln(writer, "  --init-config  Create a default config file and data directory")
 	fmt.Fprintln(writer, "  --concurrent   1-3 concurrent downloads (default: 2)")
 	fmt.Fprintln(writer, "  --limit        Maximum number of tracks")
 	fmt.Fprintln(writer, "  --on-duplicate skip, replace, or new (default: skip)")
@@ -792,6 +889,22 @@ func main() {
 		fmt.Println(currentVersion)
 		return
 	}
+	if options.initConfig {
+		created, err := initUserConfig(options.configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error: init config:", err)
+			os.Exit(1)
+		}
+		if created {
+			fmt.Printf("Created config: %s\n", options.configPath)
+		} else {
+			fmt.Printf("Config already exists: %s\n", options.configPath)
+		}
+		if dataDir, err := userDataDir(); err == nil {
+			fmt.Printf("Data directory: %s\n", dataDir)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if options.selfUpdate {
@@ -817,9 +930,9 @@ func main() {
 	}
 	if err := run(ctx, options); err != nil {
 		options.debug.Printf("command_failed error=%q", err)
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		ui.ErrorLine("Error: %v", err)
 		if closeErr := options.debug.Close(); closeErr != nil {
-			fmt.Fprintln(os.Stderr, "Error: close debug log:", closeErr)
+			ui.ErrorLine("Error: close debug log: %v", closeErr)
 		}
 		os.Exit(1)
 	}

@@ -197,7 +197,7 @@ func metadataArguments(track *metadatapb.Track, link string) []string {
 	return arguments
 }
 
-func embedMetadata(ctx context.Context, client *http.Client, track *metadatapb.Track, link, path, outputDir string) error {
+func embedMetadata(ctx context.Context, client *http.Client, track *metadatapb.Track, link, path, outputDir, lyricsText string) error {
 	cover, err := downloadCover(ctx, client, track, outputDir)
 	if err != nil {
 		return err
@@ -207,7 +207,7 @@ func embedMetadata(ctx context.Context, client *http.Client, track *metadatapb.T
 	}
 	extension := filepath.Ext(path)
 	if extension == ".ogg" {
-		return embedOggMetadata(path, cover, track, link)
+		return embedOggMetadataWithLyrics(path, cover, lyricsText, track, link)
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -224,6 +224,9 @@ func embedMetadata(ctx context.Context, client *http.Client, track *metadatapb.T
 	}
 	arguments = append(arguments, "-c", "copy")
 	arguments = append(arguments, metadataArguments(track, link)...)
+	if strings.TrimSpace(lyricsText) != "" {
+		arguments = append(arguments, "-metadata", "lyrics="+lyricsText)
+	}
 	if cover != "" {
 		coverIndex := 0
 		if extension == ".mp4" {

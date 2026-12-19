@@ -52,12 +52,24 @@ func TestRenderOutputPathTrimsTrailingNamePunctuation(t *testing.T) {
 		Album:  &metadatapb.Album{Name: ptr(title)},
 		Artist: []*metadatapb.Artist{{Name: ptr("fakemink")}},
 	}
-	path, err := renderOutputPath(cliOptions{outputDir: "downloads"}, track, ".flac")
+	path, err := renderOutputPath(cliOptions{outputDir: "."}, track, ".flac")
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := filepath.Join("downloads", "fakemink", "Night , Blooming Jasmine", "1 - Night , Blooming Jasmine.flac")
+	expected := filepath.Join(".", "fakemink - Night , Blooming Jasmine.flac")
 	if path != expected {
 		t.Fatalf("renderOutputPath = %q, expected %q", path, expected)
+	}
+
+	nested, err := renderOutputPath(cliOptions{
+		outputDir:      "downloads",
+		outputTemplate: "{artist}/{album}/{track} - {title}.{ext}",
+	}, track, ".flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedNested := filepath.Join("downloads", "fakemink", "Night , Blooming Jasmine", "1 - Night , Blooming Jasmine.flac")
+	if nested != expectedNested {
+		t.Fatalf("renderOutputPath nested = %q, expected %q", nested, expectedNested)
 	}
 }
