@@ -456,7 +456,7 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 	if err != nil {
 		return err
 	}
-	ui.Info("Video: %dx%d, %.1f Mbit/s; AAC: %.0f kbit/s", video.VideoWidth, video.VideoHeight, float64(video.MaxBitrate)/1e6, float64(audio.MaxBitrate)/1000)
+	ui.Info("Video: %dx%d • AAC %.0f kb/s", video.VideoWidth, video.VideoHeight, float64(audio.MaxBitrate)/1000)
 	encryption, err := manifest.encryption()
 	if err != nil {
 		return err
@@ -493,7 +493,7 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 	}
 	downloadClient := *client
 	downloadClient.Timeout = 0
-	ui.Info("Downloading video and audio tracks ...")
+	ui.Info("Downloading video + audio")
 	var progressMu sync.Mutex
 	if err := runTwo(
 		func() error {
@@ -532,7 +532,7 @@ func downloadVideo(ctx context.Context, sp *spclient.Spclient, client *http.Clie
 		}
 		ui.Success("Validated: %s", outputPath)
 	}
-	ui.Success("Video completed: %s", outputPath)
+	ui.Success("Saved video: %s", outputPath)
 	return nil
 }
 

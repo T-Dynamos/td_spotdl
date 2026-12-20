@@ -353,14 +353,10 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 	fresh := choice.index != start
 	if len(choice.tried) > 0 {
 		refused := strings.Join(choice.tried, ", ")
-		ui.Info("Spotify refused %s for this track; using %s instead.", refused, audioDescription(selected))
+		ui.Info("Fallback: %s → %s", refused, audioDescription(selected))
 		options.debug.Printf("format_fallback refused=%q selected=%s", refused, file.GetFormat())
 	}
-	bitrate := int64(selected.AverageBitrate)
-	if bitrate == 0 {
-		bitrate = nominalAudioBitrate(file.GetFormat())
-	}
-	ui.Info("Audio file %x (%s, %d bit/s)", file.FileId, file.Format.String(), bitrate)
+	ui.Info("Audio: %s", file.Format.String())
 
 	resolved, err := sp.ResolveStorageInteractive(ctx, file.FileId, file.Format, false)
 	if err != nil {
@@ -521,7 +517,7 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 			if err := os.Rename(partPath, outputPath); err != nil {
 				return err
 			}
-			ui.Success("Audio completed: %s", outputPath)
+			ui.Success("Saved: %s", outputPath)
 			if savedPath != nil {
 				*savedPath = outputPath
 			}
@@ -541,10 +537,10 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 					if writeErr != nil {
 						ui.Warn("Could not write lyrics file: %v", writeErr)
 					} else {
-						ui.Success("Lyrics embedded and saved: %s", lyricsPath)
+						ui.Success("Lyrics saved: %s", lyricsPath)
 					}
 				} else {
-					ui.Info("No lyrics found on LRCLIB")
+					ui.Info("No lyrics found")
 				}
 			}
 			if options.verify {

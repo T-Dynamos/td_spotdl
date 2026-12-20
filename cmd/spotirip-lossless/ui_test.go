@@ -78,3 +78,23 @@ func TestUIOutputAndProgress(t *testing.T) {
 		t.Fatalf("stopped wait should preserve partial progress, got %q", out.String())
 	}
 }
+
+func TestUIUsesCategoryColors(t *testing.T) {
+	var out, errOut bytes.Buffer
+	colorUI := &terminalUI{
+		out:          &out,
+		errOut:       &errOut,
+		isTTY:        true,
+		colorEnabled: true,
+	}
+
+	colorUI.Info("Queued")
+	if !strings.Contains(out.String(), ansiBlue+"Queued"+ansiReset) {
+		t.Fatalf("info text should be blue: %q", out.String())
+	}
+	out.Reset()
+	colorUI.Panel("Summary", []string{"Succeeded: 1", "Failed: 2"})
+	if !strings.Contains(out.String(), ansiGreen+" 1"+ansiReset) || !strings.Contains(out.String(), ansiRed+" 2"+ansiReset) {
+		t.Fatalf("panel statuses should use success/error colors: %q", out.String())
+	}
+}

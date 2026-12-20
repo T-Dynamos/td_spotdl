@@ -78,7 +78,7 @@ func (t *terminalUI) Info(format string, args ...any) {
 	t.clearActiveBarLocked()
 	msg := fmt.Sprintf(format, args...)
 	badge := t.style(ansiBold+ansiCyan, "•")
-	fmt.Fprintf(t.out, "%s %s\n", badge, msg)
+	fmt.Fprintf(t.out, "%s %s\n", badge, t.style(ansiBlue, msg))
 }
 
 func (t *terminalUI) Success(format string, args ...any) {
@@ -87,7 +87,7 @@ func (t *terminalUI) Success(format string, args ...any) {
 	t.clearActiveBarLocked()
 	msg := fmt.Sprintf(format, args...)
 	badge := t.style(ansiBold+ansiGreen, "✓")
-	fmt.Fprintf(t.out, "%s %s\n", badge, msg)
+	fmt.Fprintf(t.out, "%s %s\n", badge, t.style(ansiGreen, msg))
 }
 
 func (t *terminalUI) Warn(format string, args ...any) {
@@ -129,7 +129,7 @@ func (t *terminalUI) Panel(title string, lines []string) {
 	topBorder := "╭─ " + title + " " + strings.Repeat("─", max(1, maxWidth-utf8.RuneCountInString(title)-1)) + "╮"
 	bottomBorder := "╰" + strings.Repeat("─", maxWidth+2) + "╯"
 
-	fmt.Fprintln(t.out, t.style(ansiCyan, topBorder))
+	fmt.Fprintln(t.out, t.style(ansiBold+ansiCyan, topBorder))
 	for _, line := range lines {
 		pad := maxWidth - utf8.RuneCountInString(line)
 		if pad < 0 {
@@ -137,12 +137,30 @@ func (t *terminalUI) Panel(title string, lines []string) {
 		}
 		fmt.Fprintf(t.out, "%s %s%s %s\n",
 			t.style(ansiCyan, "│"),
-			line,
+			t.stylePanelLine(line),
 			strings.Repeat(" ", pad),
 			t.style(ansiCyan, "│"),
 		)
 	}
 	fmt.Fprintln(t.out, t.style(ansiCyan, bottomBorder))
+}
+
+func (t *terminalUI) stylePanelLine(line string) string {
+	key, value, ok := strings.Cut(line, ":")
+	if !ok {
+		return line
+	}
+	valueColor := ansiBlue
+	switch strings.TrimSpace(key) {
+	case "Succeeded":
+		valueColor = ansiGreen
+	case "Failed":
+		valueColor = ansiRed
+	case "Not started":
+		valueColor = ansiYellow
+	}
+	return t.style(ansiBold+ansiCyan, strings.TrimSpace(key)+":") +
+		t.style(valueColor, value)
 }
 
 type progressBar struct {
