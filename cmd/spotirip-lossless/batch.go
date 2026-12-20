@@ -23,7 +23,7 @@ type playlistInfo struct {
 var sharedSearchClient = newSearchClient()
 
 func resolveSearchLink(ctx context.Context, sp *spclient.Spclient, client *http.Client, options cliOptions) (string, error) {
-	ui.Info("Searching Spotify for %q...", options.searchQuery)
+	ui.Info("Search: %q", options.searchQuery)
 	results, err := sharedSearchClient.SearchTracks(ctx, sp, client, options.searchQuery, options.searchLimit)
 	if err != nil {
 		return "", err
@@ -32,7 +32,7 @@ func resolveSearchLink(ctx context.Context, sp *spclient.Spclient, client *http.
 	if err != nil {
 		return "", err
 	}
-	ui.Info("Matched: %s — %s (%s)", chosen.ArtistString(), chosen.Name, chosen.DurationString())
+	ui.Info("Selected: %s — %s", chosen.ArtistString(), chosen.Name)
 	return chosen.URL, nil
 }
 
@@ -276,7 +276,7 @@ func run(ctx context.Context, options cliOptions) error {
 		}
 		links = filterDuplicateLinks(links, index)
 		if len(links) == 0 {
-			ui.Info("All existing files will be skipped")
+			ui.Info("Nothing to download")
 			if playlist != nil {
 				return savePlaylist(options.outputDir, playlist, allLinks, paths)
 			}
@@ -297,7 +297,7 @@ func run(ctx context.Context, options cliOptions) error {
 	} else {
 		defer sess.Close()
 	}
-	batchBar := ui.NewItemProgress("Tracks", len(links))
+	batchBar := ui.NewItemProgress("Downloads", len(links))
 	received := 0
 	if sessionErr != nil {
 		received = 1
@@ -309,7 +309,14 @@ func run(ctx context.Context, options cliOptions) error {
 			break
 		}
 		if i > 0 {
-			if err := waitWithProgress(ctx, "Next track cooldown", 15*time.Second); err != nil {
+			eta := formatETA(int64(received), int64(len(links)), time.Since(batchBar.started).Seconds())
+			cooldown := jitterAround(15*time.Second, 5*time.Second)
+			label := "Cooldown • download ETA " + eta
+			if i%7 == 0 {
+				cooldown += 30*time.Second + randomJitter(90*time.Second)
+				label = "Cooldown • occasional pause • download ETA " + eta
+			}
+			if err := waitWithProgress(ctx, label, cooldown); err != nil {
 				failures = append(failures, fmt.Sprintf("waiting before next track: %v", err))
 				notStarted = len(links) - received
 				break

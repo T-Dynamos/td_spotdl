@@ -31,9 +31,13 @@ include lyrics, metadata, subtitles, and music videos. The CLI is built from
 
 ## Runtime Behavior
 
-- Batch tracks are downloaded sequentially with a fixed, visible 15-second
-  cooldown between tracks. Keep progress output descriptive of actual download
-  and wait activity.
+- Batch tracks are downloaded sequentially with a visible cooldown between
+  tracks: 15 seconds plus ±5 seconds of random jitter, plus an occasional
+  longer pause (30-120 extra seconds) every seventh track to keep timing
+  natural. All jittered waits (cooldowns, search pacing, retries) must be
+  passed to the progress display as their real durations so the bars show
+  accurate elapsed/remaining time. Keep progress output descriptive of actual
+  download and wait activity.
 - Preserve cancellation, retry, and rate-limit errors; do not report a wait as
   complete when it was interrupted.
 - Keep credentials, Widevine device files, captures, and downloaded media out

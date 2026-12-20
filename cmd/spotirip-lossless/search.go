@@ -146,6 +146,13 @@ func randomJitter(max time.Duration) time.Duration {
 	return time.Duration(n.Int64())
 }
 
+func jitterAround(base, spread time.Duration) time.Duration {
+	if spread <= 0 {
+		return base
+	}
+	return base - spread + randomJitter(spread*2)
+}
+
 func (c *searchClient) SearchTracks(ctx context.Context, sp *spclient.Spclient, httpClient *http.Client, query string, limit int) ([]searchTrackResult, error) {
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
@@ -196,7 +203,7 @@ func (c *searchClient) SearchTracks(ctx context.Context, sp *spclient.Spclient, 
 			if attempt == 2 {
 				return nil, fmt.Errorf("Spotify search: %w", err)
 			}
-			if err := waitWithProgress(ctx, "Search retry", time.Duration(attempt+1)*time.Second); err != nil {
+			if err := waitWithProgress(ctx, "Search retry", jitterAround(time.Duration(attempt+1)*time.Second, 500*time.Millisecond)); err != nil {
 				return nil, err
 			}
 			continue
@@ -222,14 +229,14 @@ func (c *searchClient) SearchTracks(ctx context.Context, sp *spclient.Spclient, 
 			} else {
 				delay += randomJitter(500 * time.Millisecond)
 			}
-			ui.Warn("Search rate limited by Spotify; waiting %s before retry...", delay.Round(time.Second))
+			ui.Warn("Rate limited; retry in %s", delay.Round(time.Second))
 			if err := waitWithProgress(ctx, "Rate-limit wait", delay); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		if resp.StatusCode >= 500 && attempt < 2 {
-			if err := waitWithProgress(ctx, "Search retry", time.Duration(attempt+1)*1500*time.Millisecond); err != nil {
+			if err := waitWithProgress(ctx, "Search retry", jitterAround(time.Duration(attempt+1)*1500*time.Millisecond, 750*time.Millisecond)); err != nil {
 				return nil, err
 			}
 			continue
