@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
@@ -17,14 +15,6 @@ import (
 	"github.com/devgianlu/go-librespot/session"
 	"github.com/devgianlu/go-librespot/spclient"
 )
-
-type batchResult struct {
-	link string
-	path string
-	err  error
-}
-
-var errNotStarted = errors.New("not started")
 
 type playlistInfo struct {
 	name string
@@ -43,9 +33,6 @@ func resolveSearchLink(ctx context.Context, sp *spclient.Spclient, client *http.
 		return "", err
 	}
 	ui.Info("Matched: %s — %s (%s)", chosen.ArtistString(), chosen.Name, chosen.DurationString())
-	if err := humanPause(ctx, 400*time.Millisecond, 800*time.Millisecond); err != nil {
-		return "", err
-	}
 	return chosen.URL, nil
 }
 
@@ -256,7 +243,7 @@ func run(ctx context.Context, options cliOptions) error {
 		kind = "file"
 		id = "<redacted>"
 	}
-	options.debug.Printf("command_start version=%s input_kind=%s input_id=%s concurrent=%d audio_quality=%s video=%t video_only=%t verify=%t", currentVersion, kind, id, options.concurrent, options.audioQuality, options.video, options.videoOnly, options.verify)
+	options.debug.Printf("command_start version=%s input_kind=%s input_id=%s audio_quality=%s video=%t video_only=%t verify=%t", currentVersion, kind, id, options.audioQuality, options.video, options.videoOnly, options.verify)
 	if options.selfTest {
 		sess, client, err := openSession(ctx, options)
 		if err != nil {
@@ -296,115 +283,68 @@ func run(ctx context.Context, options cliOptions) error {
 			return nil
 		}
 	}
-	workers := options.concurrent
-	if workers == 0 {
-		workers = 2
-	}
-	if workers < 1 || workers > 3 {
-		return fmt.Errorf("--concurrent must be between 1 and 3")
-	}
-	if options.selectFormat {
-		workers = 1
-	}
-	licenseCtx, cancelLicenses := context.WithCancel(ctx)
-	defer cancelLicenses()
 	ui.Panel("Batch Download", []string{
 		fmt.Sprintf("Tracks:  %d", len(links)),
-		fmt.Sprintf("Workers: %d", workers),
+		"Mode:    sequential",
 		fmt.Sprintf("Output:  %s", options.outputDir),
 	})
-	var rateLimited atomic.Bool
-	jobs := make(chan string)
-	results := make(chan batchResult, len(links))
-	var workersWG sync.WaitGroup
-	workersWG.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer workersWG.Done()
-			var sess *session.Session
-			var client *http.Client
-			var sessionErr error
-			defer func() {
-				if sess != nil {
-					sess.Close()
-				}
-			}()
-			handled := 0
-			for link := range jobs {
-				if rateLimited.Load() {
-					results <- batchResult{link: link, err: errNotStarted}
-					continue
-				}
-				if handled > 0 {
-					if err := humanPause(ctx, 350*time.Millisecond, 750*time.Millisecond); err != nil {
-						results <- batchResult{link: link, err: err}
-						continue
-					}
-				}
-				handled++
-				jobOptions := options
-				jobOptions.link = link
-				jobOptions.inBatch = workers > 1
-				if sess == nil && sessionErr == nil {
-					sess, client, sessionErr = openSession(ctx, options)
-				}
-				if sessionErr != nil {
-					results <- batchResult{link: link, err: sessionErr}
-					continue
-				}
-				var path string
-				err := download(ctx, licenseCtx, jobOptions, sess, client, &path)
-				if err != nil {
-					if errors.Is(err, errRateLimited) {
-						rateLimited.Store(true)
-						cancelLicenses()
-					} else if rateLimited.Load() {
-						err = errNotStarted
-					}
-				}
-				results <- batchResult{link: link, path: path, err: err}
-			}
-		}()
+	var failures []string
+	succeeded, notStarted := 0, 0
+	sess, client, sessionErr := openSession(ctx, options)
+	if sessionErr != nil {
+		failures = append(failures, fmt.Sprintf("%s: %v", links[0], sessionErr))
+		notStarted = len(links) - 1
+	} else {
+		defer sess.Close()
 	}
-	go func() {
-		for _, link := range links {
-			if rateLimited.Load() {
+	batchBar := ui.NewItemProgress("Tracks", len(links))
+	received := 0
+	if sessionErr != nil {
+		received = 1
+		batchBar.Set(1)
+	}
+	rateLimited := false
+	for i, link := range links {
+		if sessionErr != nil {
+			break
+		}
+		if i > 0 {
+			if err := waitWithProgress(ctx, "Next track cooldown", 15*time.Second); err != nil {
+				failures = append(failures, fmt.Sprintf("waiting before next track: %v", err))
+				notStarted = len(links) - received
 				break
 			}
-			jobs <- link
 		}
-		close(jobs)
-	}()
-	workersWG.Wait()
-	close(results)
-	var failures []string
-	received, succeeded, notStarted := 0, 0, 0
-	var batchBar *progressBar
-	if workers > 1 && len(links) > 1 {
-		batchBar = ui.NewItemProgress("Batch", len(links))
-	}
-	for result := range results {
+		jobOptions := options
+		jobOptions.link = link
+		jobOptions.inBatch = false
+		var path string
+		err := download(ctx, ctx, jobOptions, sess, client, &path)
 		received++
-		if batchBar != nil {
-			batchBar.Set(int64(received))
+		batchBar.Set(int64(received))
+		if path != "" {
+			paths[link] = path
 		}
-		if result.path != "" {
-			paths[result.link] = result.path
-		}
-		if result.err == nil || errors.Is(result.err, errDuplicate) {
+		if err == nil || errors.Is(err, errDuplicate) {
 			succeeded++
 			continue
 		}
-		if errors.Is(result.err, errNotStarted) {
-			notStarted++
-			continue
+		if errors.Is(err, errRateLimited) {
+			rateLimited = true
+			notStarted = len(links) - received
+			break
 		}
-		failures = append(failures, fmt.Sprintf("%s: %v", result.link, result.err))
+		failures = append(failures, fmt.Sprintf("%s: %v", link, err))
+		if ctx.Err() != nil {
+			notStarted = len(links) - received
+			break
+		}
 	}
-	if batchBar != nil {
+	if received == len(links) {
 		batchBar.Finish()
+	} else {
+		batchBar.Stop()
 	}
-	notStarted += len(links) - received
 	summaryLines := []string{
 		fmt.Sprintf("Succeeded: %d", succeeded),
 		fmt.Sprintf("Failed:    %d", len(failures)),
@@ -422,7 +362,7 @@ func run(ctx context.Context, options cliOptions) error {
 	if len(failures) > 0 {
 		messages = append(messages, fmt.Sprintf("failed downloads:\n%s", strings.Join(failures, "\n")))
 	}
-	if rateLimited.Load() {
+	if rateLimited {
 		messages = append(messages, fmt.Sprintf("%v; wait and run the command again, completed files are kept", errRateLimited))
 	}
 	if len(messages) > 0 {

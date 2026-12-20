@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -180,6 +181,17 @@ func (t *terminalUI) NewItemProgress(label string, total int) *progressBar {
 	}
 }
 
+func (t *terminalUI) NewTimeProgress(label string, total time.Duration) *progressBar {
+	return &progressBar{
+		ui:      t,
+		label:   label,
+		total:   int64(total),
+		unit:    "time",
+		started: time.Now(),
+		width:   26,
+	}
+}
+
 func (p *progressBar) Set(current int64) {
 	if p == nil {
 		return
@@ -213,6 +225,19 @@ func (p *progressBar) Finish() {
 	if p.total > 0 && p.current < p.total {
 		p.current = p.total
 	}
+	p.drawLocked(true)
+}
+
+func (p *progressBar) Stop() {
+	if p == nil {
+		return
+	}
+	p.ui.mu.Lock()
+	defer p.ui.mu.Unlock()
+	if p.completed {
+		return
+	}
+	p.completed = true
 	p.drawLocked(true)
 }
 
@@ -267,6 +292,14 @@ func (p *progressBar) renderLine(elapsed time.Duration) string {
 
 func (p *progressBar) formatMetrics(elapsed time.Duration) string {
 	secs := elapsed.Seconds()
+	if p.unit == "time" {
+		total := time.Duration(p.total)
+		current := time.Duration(p.current)
+		if current > total {
+			current = total
+		}
+		return fmt.Sprintf("• %s/%s • %s remaining", formatDuration(current), formatDuration(total), formatDuration(total-current))
+	}
 	if p.unit == "bytes" {
 		curStr := formatBytes(p.current)
 		var speedStr string
@@ -287,6 +320,40 @@ func (p *progressBar) formatMetrics(elapsed time.Duration) string {
 		return fmt.Sprintf("• %d/%d • ETA %s", p.current, p.total, etaStr)
 	}
 	return fmt.Sprintf("• %d", p.current)
+}
+
+func formatDuration(d time.Duration) string {
+	seconds := int(d.Round(time.Second).Seconds())
+	if seconds < 0 {
+		seconds = 0
+	}
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
+}
+
+func waitWithProgress(ctx context.Context, label string, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	bar := ui.NewTimeProgress(label, d)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	started := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			bar.Set(int64(time.Since(started)))
+			bar.Stop()
+			return ctx.Err()
+		case <-timer.C:
+			bar.Set(int64(d))
+			bar.Finish()
+			return nil
+		case <-ticker.C:
+			bar.Set(int64(time.Since(started)))
+		}
+	}
 }
 
 func formatBytes(n int64) string {

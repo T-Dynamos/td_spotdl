@@ -132,14 +132,7 @@ func (c *searchClient) waitPacing(ctx context.Context) error {
 	if wait <= 0 {
 		return nil
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return waitWithProgress(ctx, "Search pacing", wait)
 }
 
 func randomJitter(max time.Duration) time.Duration {
@@ -151,10 +144,6 @@ func randomJitter(max time.Duration) time.Duration {
 		return 0
 	}
 	return time.Duration(n.Int64())
-}
-
-func humanPause(ctx context.Context, base, jitter time.Duration) error {
-	return sleepWithContext(ctx, base+randomJitter(jitter))
 }
 
 func (c *searchClient) SearchTracks(ctx context.Context, sp *spclient.Spclient, httpClient *http.Client, query string, limit int) ([]searchTrackResult, error) {
@@ -207,7 +196,7 @@ func (c *searchClient) SearchTracks(ctx context.Context, sp *spclient.Spclient, 
 			if attempt == 2 {
 				return nil, fmt.Errorf("Spotify search: %w", err)
 			}
-			if err := sleepWithContext(ctx, time.Duration(attempt+1)*time.Second); err != nil {
+			if err := waitWithProgress(ctx, "Search retry", time.Duration(attempt+1)*time.Second); err != nil {
 				return nil, err
 			}
 			continue
@@ -234,13 +223,13 @@ func (c *searchClient) SearchTracks(ctx context.Context, sp *spclient.Spclient, 
 				delay += randomJitter(500 * time.Millisecond)
 			}
 			ui.Warn("Search rate limited by Spotify; waiting %s before retry...", delay.Round(time.Second))
-			if err := sleepWithContext(ctx, delay); err != nil {
+			if err := waitWithProgress(ctx, "Rate-limit wait", delay); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		if resp.StatusCode >= 500 && attempt < 2 {
-			if err := sleepWithContext(ctx, time.Duration(attempt+1)*1500*time.Millisecond); err != nil {
+			if err := waitWithProgress(ctx, "Search retry", time.Duration(attempt+1)*1500*time.Millisecond); err != nil {
 				return nil, err
 			}
 			continue
@@ -305,20 +294,6 @@ func parseRetryAfterHeader(value string) time.Duration {
 		}
 	}
 	return 0
-}
-
-func sleepWithContext(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 func pickBestSearchMatch(query string, results []searchTrackResult) (searchTrackResult, bool) {

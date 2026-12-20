@@ -26,12 +26,8 @@ func doWithRetry(ctx context.Context, client *http.Client, request *http.Request
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			timer := time.NewTimer(time.Duration(attempt)*500*time.Millisecond + randomJitter(450*time.Millisecond))
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C:
+			if err := waitWithProgress(ctx, "Request retry", time.Duration(attempt)*500*time.Millisecond+randomJitter(450*time.Millisecond)); err != nil {
+				return nil, err
 			}
 		}
 		response, err := client.Do(request)

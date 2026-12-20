@@ -66,4 +66,15 @@ func TestUIOutputAndProgress(t *testing.T) {
 	if !strings.Contains(out.String(), "100%") {
 		t.Fatalf("expected 100%% on Finish, got %q", out.String())
 	}
+
+	out.Reset()
+	waitBar := testUI.NewTimeProgress("Rate-limit wait", 5*time.Second)
+	waitBar.Set(int64(2 * time.Second))
+	if got := waitBar.renderLine(time.Second); !strings.Contains(got, "0:02/0:05") || !strings.Contains(got, "0:03 remaining") {
+		t.Fatalf("unexpected wait progress line: %q", got)
+	}
+	waitBar.Stop()
+	if !strings.Contains(out.String(), "40%") || strings.Contains(out.String(), "100%") {
+		t.Fatalf("stopped wait should preserve partial progress, got %q", out.String())
+	}
 }

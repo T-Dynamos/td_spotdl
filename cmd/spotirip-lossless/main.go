@@ -49,7 +49,6 @@ type cliOptions struct {
 	video          bool
 	wvdPath        string
 	help           bool
-	concurrent     int
 	limit          int
 	onDuplicate    string
 	audioQuality   string
@@ -648,7 +647,6 @@ func parseArguments(args []string) (cliOptions, error) {
 	options := cliOptions{
 		outputDir:    ".",
 		configPath:   configPath,
-		concurrent:   2,
 		onDuplicate:  "skip",
 		audioQuality: "best",
 		searchLimit:  defaultSearchLimit,
@@ -727,7 +725,7 @@ func parseArguments(args []string) (cliOptions, error) {
 			}
 			i++
 			options.debugLog = args[i]
-		case argument == "--concurrent" || argument == "--limit" || argument == "--video-quality" || argument == "--search-limit":
+		case argument == "--limit" || argument == "--video-quality" || argument == "--search-limit":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("%s requires a value", argument)
 			}
@@ -738,8 +736,6 @@ func parseArguments(args []string) (cliOptions, error) {
 				return options, fmt.Errorf("%s expects a positive integer", argument)
 			}
 			switch argument {
-			case "--concurrent":
-				options.concurrent = number
 			case "--limit":
 				options.limit = number
 			case "--video-quality":
@@ -858,7 +854,6 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  --credentials  Credential file path (default: ~/.local/share/spotirip-lossless/credentials.json)")
 	fmt.Fprintln(writer, "  --config FILE  Config file path (default: ~/.config/spotirip-lossless/config.json)")
 	fmt.Fprintln(writer, "  --init-config  Create a default config file and data directory")
-	fmt.Fprintln(writer, "  --concurrent   1-3 concurrent downloads (default: 2)")
 	fmt.Fprintln(writer, "  --limit        Maximum number of tracks")
 	fmt.Fprintln(writer, "  --on-duplicate skip, replace, or new (default: skip)")
 	fmt.Fprintln(writer, "  --audio-quality best, flac, ogg320, ogg160, or aac")

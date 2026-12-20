@@ -137,7 +137,7 @@ func TestConfigLoadingAndCLIOverrides(t *testing.T) {
 	if options.audioQuality != "ogg320" {
 		t.Fatalf("expected CLI override audioQuality=ogg320, got %s", options.audioQuality)
 	}
-	if options.concurrent != 3 || options.onDuplicate != "replace" || !options.lyrics || !options.verify {
+	if options.onDuplicate != "replace" || !options.lyrics || !options.verify {
 		t.Fatalf("unexpected config-applied options: %+v", options)
 	}
 }

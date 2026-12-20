@@ -19,7 +19,6 @@ type userConfig struct {
 	OutputDir      string `json:"output_dir,omitempty"`
 	CredentialPath string `json:"credentials_path,omitempty"`
 	WVDPath        string `json:"wvd_path,omitempty"`
-	Concurrent     int    `json:"concurrent,omitempty"`
 	OnDuplicate    string `json:"on_duplicate,omitempty"`
 	AudioQuality   string `json:"audio_quality,omitempty"`
 	VideoQuality   int    `json:"video_quality,omitempty"`
@@ -134,9 +133,6 @@ func loadUserConfig(path string) (userConfig, bool, error) {
 }
 
 func (c userConfig) validate() error {
-	if c.Concurrent < 0 {
-		return fmt.Errorf("concurrent expects a positive integer")
-	}
 	if c.VideoQuality < 0 {
 		return fmt.Errorf("video_quality expects a positive integer")
 	}
@@ -162,9 +158,6 @@ func applyUserConfig(options *cliOptions, cfg userConfig) {
 	}
 	if cfg.WVDPath != "" {
 		options.wvdPath = expandHomePath(cfg.WVDPath)
-	}
-	if cfg.Concurrent > 0 {
-		options.concurrent = cfg.Concurrent
 	}
 	if cfg.OnDuplicate != "" {
 		options.onDuplicate = cfg.OnDuplicate
@@ -246,7 +239,6 @@ func initUserConfig(configPath string) (created bool, err error) {
 	starter := userConfig{
 		OutputDir:      ".",
 		CredentialPath: defaultCredentialPath(),
-		Concurrent:     2,
 		OnDuplicate:    "skip",
 		AudioQuality:   "best",
 	}
