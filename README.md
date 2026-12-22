@@ -37,3 +37,11 @@ td_spotdl -s "query"
 td_spotdl --pick -s "query"
 td_spotdl -o /path/to/output <input>
 ```
+
+Export playlist track metadata as JSON without downloading tracks (for integrations):
+
+```bash
+td_spotdl --export-playlist "https://open.spotify.com/playlist/<playlist-id>"
+```
+
+The export uses the stored Spotify session at `~/.local/share/spotirip-lossless/credentials.json` by default and writes JSON to stdout.

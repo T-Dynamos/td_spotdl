@@ -210,6 +210,16 @@ func (t *terminalUI) NewTimeProgress(label string, total time.Duration) *progres
 	}
 }
 
+func (t *terminalUI) NewActivityProgress(label string) *progressBar {
+	return &progressBar{
+		ui:      t,
+		label:   label,
+		unit:    "activity",
+		started: time.Now(),
+		width:   26,
+	}
+}
+
 func (p *progressBar) Set(current int64) {
 	if p == nil {
 		return
@@ -318,6 +328,9 @@ func (p *progressBar) formatMetrics(elapsed time.Duration) string {
 		}
 		return fmt.Sprintf("• %s/%s • %s remaining", formatDuration(current), formatDuration(total), formatDuration(total-current))
 	}
+	if p.unit == "activity" {
+		return fmt.Sprintf("• %s elapsed", formatDuration(elapsed))
+	}
 	if p.unit == "bytes" {
 		curStr := formatBytes(p.current)
 		var speedStr string
@@ -372,6 +385,31 @@ func waitWithProgress(ctx context.Context, label string, d time.Duration) error 
 			bar.Set(int64(time.Since(started)))
 		}
 	}
+}
+
+func withActivityProgress(label string, action func() error) error {
+	bar := ui.NewActivityProgress(label)
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				bar.Set(int64(time.Since(bar.started)))
+			}
+		}
+	}()
+	defer func() {
+		close(done)
+		<-stopped
+		bar.Stop()
+	}()
+	return action()
 }
 
 func formatBytes(n int64) string {

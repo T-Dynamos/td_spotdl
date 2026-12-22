@@ -101,7 +101,7 @@ func TestDebugLogHTTPDiagnosticsAndRedaction(t *testing.T) {
 		"status=429", "status=403", "retry-after=\"120\"", "x-request-id=\"request-123\"",
 		"ratelimit-remaining=\"0\"", "app_version=\"130800620\"", "duration_ms=",
 		"request_body_bytes=19", "request_body_bytes=unknown", "error_body_bytes=0", "rate limited", "<redacted>",
-		"http_error", "command_failed", "<redacted-path>",
+		"http_request", "http_error", "command_failed", "<redacted-path>",
 	} {
 		if !strings.Contains(logText, expected) {
 			t.Errorf("debug log does not contain %q:\n%s", expected, logText)

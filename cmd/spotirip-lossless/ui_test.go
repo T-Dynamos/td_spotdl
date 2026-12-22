@@ -77,6 +77,11 @@ func TestUIOutputAndProgress(t *testing.T) {
 	if !strings.Contains(out.String(), "40%") || strings.Contains(out.String(), "100%") {
 		t.Fatalf("stopped wait should preserve partial progress, got %q", out.String())
 	}
+
+	activityBar := testUI.NewActivityProgress("Track metadata")
+	if got := activityBar.renderLine(3 * time.Second); !strings.Contains(got, "Track metadata") || !strings.Contains(got, "0:03 elapsed") {
+		t.Fatalf("unexpected activity progress line: %q", got)
+	}
 }
 
 func TestUIUsesCategoryColors(t *testing.T) {

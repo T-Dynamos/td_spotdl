@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
 	devicespb "github.com/devgianlu/go-librespot/proto/spotify/connectstate/devices"
@@ -17,16 +18,30 @@ func openSession(ctx context.Context, options cliOptions) (*session.Session, *ht
 		return nil, nil, err
 	}
 	var auth any
+	var cancelLoginWait context.CancelFunc
+	var loginWaitDone chan struct{}
 	if exists {
 		auth = session.StoredCredentials{Username: stored.Username, Data: stored.Data}
 	} else {
 		auth = session.DeviceAuthCredentials{OnCode: func(code *session.DeviceAuthCode) {
-			if code != nil {
-				ui.Panel("Spotify Sign-In", []string{
-					fmt.Sprintf("Open: %s", code.VerificationUrl),
-					fmt.Sprintf("Code: %s", code.UserCode),
-				})
+			if code == nil {
+				return
 			}
+			ui.Panel("Spotify Sign-In", []string{
+				fmt.Sprintf("Open: %s", code.VerificationUrl),
+				fmt.Sprintf("Code: %s", code.UserCode),
+			})
+			if cancelLoginWait != nil {
+				cancelLoginWait()
+				<-loginWaitDone
+			}
+			waitCtx, stop := context.WithCancel(ctx)
+			cancelLoginWait = stop
+			loginWaitDone = make(chan struct{})
+			go func() {
+				defer close(loginWaitDone)
+				_ = waitWithProgress(waitCtx, "Waiting for browser approval", time.Until(code.ExpiresAt))
+			}()
 		}}
 	}
 	client := librespot.NewHttpClient()
@@ -40,6 +55,10 @@ func openSession(ctx context.Context, options cliOptions) (*session.Session, *ht
 		Credentials: auth,
 		Client:      client,
 	})
+	if cancelLoginWait != nil {
+		cancelLoginWait()
+		<-loginWaitDone
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("Spotify login: %w", err)
 	}

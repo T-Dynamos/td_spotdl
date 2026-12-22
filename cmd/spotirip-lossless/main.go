@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	librespot "github.com/devgianlu/go-librespot"
+	downloadpb "github.com/devgianlu/go-librespot/proto/spotify/download"
 	extmetadatapb "github.com/devgianlu/go-librespot/proto/spotify/extendedmetadata"
 	audiofilespb "github.com/devgianlu/go-librespot/proto/spotify/extendedmetadata/audiofiles"
 	metadatapb "github.com/devgianlu/go-librespot/proto/spotify/metadata"
@@ -40,6 +41,7 @@ type cliOptions struct {
 	credentialPath string
 	configPath     string
 	initConfig     bool
+	exportPlaylist bool
 	inBatch        bool
 	searchQuery    string
 	searchLimit    int
@@ -302,7 +304,9 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 			return err
 		}
 		track = &metadatapb.Track{}
-		if err := sp.ExtendedMetadataSimple(ctx, *trackID, extmetadatapb.ExtensionKind_TRACK_V4, track); err != nil {
+		if err := withActivityProgress("Track metadata", func() error {
+			return sp.ExtendedMetadataSimple(ctx, *trackID, extmetadatapb.ExtensionKind_TRACK_V4, track)
+		}); err != nil {
 			return fmt.Errorf("track metadata: %w", err)
 		}
 		mediaID = librespot.SpotifyIdFromGid(librespot.SpotifyIdTypeTrack, track.Gid)
@@ -314,7 +318,9 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 			return downloadVideo(ctx, sp, client, track, options)
 		}
 		var audioFilesResponse audiofilespb.AudioFilesExtensionResponse
-		if err := sp.ExtendedMetadataSimple(ctx, mediaID, extmetadatapb.ExtensionKind_AUDIO_FILES, &audioFilesResponse); err != nil {
+		if err := withActivityProgress("Audio formats", func() error {
+			return sp.ExtendedMetadataSimple(ctx, mediaID, extmetadatapb.ExtensionKind_AUDIO_FILES, &audioFilesResponse)
+		}); err != nil {
 			return fmt.Errorf("audio formats: %w", err)
 		}
 		audioFiles = audioFilesResponse.Files
@@ -335,8 +341,13 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 		start = chosen
 	}
 	allowFallback := !options.selectFormat && (options.audioQuality == "" || options.audioQuality == "best")
-	choice, err := pickCandidate(candidates, start, allowFallback, func(file *metadatapb.AudioFile) (*spotifyclean.Engine, error) {
-		return acquireLicense(licenseCtx, sp, file)
+	var choice candidateChoice
+	err := withActivityProgress("License", func() error {
+		var licenseErr error
+		choice, licenseErr = pickCandidate(candidates, start, allowFallback, func(file *metadatapb.AudioFile) (*spotifyclean.Engine, error) {
+			return acquireLicense(licenseCtx, sp, file)
+		})
+		return licenseErr
 	})
 	if err != nil {
 		if isRateLimited(err) {
@@ -358,7 +369,12 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 	}
 	ui.Info("Audio: %s", file.Format.String())
 
-	resolved, err := sp.ResolveStorageInteractive(ctx, file.FileId, file.Format, false)
+	var resolved *downloadpb.StorageResolveResponse
+	err = withActivityProgress("Storage resolve", func() error {
+		var resolveErr error
+		resolved, resolveErr = sp.ResolveStorageInteractive(ctx, file.FileId, file.Format, false)
+		return resolveErr
+	})
 	if err != nil {
 		return fmt.Errorf("Storage Resolve: %w", err)
 	}
@@ -422,7 +438,12 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 		if resumeOffset > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeOffset))
 		}
-		resp, err := doWithRetry(ctx, &downloadClient, req)
+		var resp *http.Response
+		err = withActivityProgress("CDN request", func() error {
+			var requestErr error
+			resp, requestErr = doWithRetry(ctx, &downloadClient, req)
+			return requestErr
+		})
 		if err != nil {
 			lastErr = err
 			continue
@@ -442,7 +463,11 @@ func download(ctx context.Context, licenseCtx context.Context, options cliOption
 		if resp.StatusCode == http.StatusForbidden && refreshCount == 0 {
 			resp.Body.Close()
 			refreshCount++
-			resolved, err = sp.ResolveStorageInteractive(ctx, file.FileId, file.Format, false)
+			err = withActivityProgress("Refresh storage", func() error {
+				var resolveErr error
+				resolved, resolveErr = sp.ResolveStorageInteractive(ctx, file.FileId, file.Format, false)
+				return resolveErr
+			})
 			if err != nil {
 				lastErr = err
 				continue
@@ -644,7 +669,7 @@ func parseArguments(args []string) (cliOptions, error) {
 		outputDir:    ".",
 		configPath:   configPath,
 		onDuplicate:  "skip",
-		audioQuality: "best",
+		audioQuality: "ogg320",
 		searchLimit:  defaultSearchLimit,
 	}
 	cfg, foundConfig, err := loadUserConfig(configPath)
@@ -701,6 +726,8 @@ func parseArguments(args []string) (cliOptions, error) {
 			options.showVersion = true
 		case argument == "--init-config":
 			options.initConfig = true
+		case argument == "--export-playlist":
+			options.exportPlaylist = true
 		case argument == "--config":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("--config requires a file path")
@@ -825,6 +852,12 @@ func parseArguments(args []string) (cliOptions, error) {
 			options.link = ""
 		}
 	}
+	if options.exportPlaylist {
+		kind, _ := splitSpotifyLink(options.link)
+		if options.searchQuery != "" || kind != "playlist" {
+			return options, fmt.Errorf("--export-playlist requires a Spotify playlist link")
+		}
+	}
 	if options.selfTest && options.link == "" && options.searchQuery == "" {
 		options.link = "https://open.spotify.com/track/5HNCy40Ni5BZJFw1TKzRsC"
 	}
@@ -850,6 +883,7 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  --credentials  Credential file path (default: ~/.local/share/spotirip-lossless/credentials.json)")
 	fmt.Fprintln(writer, "  --config FILE  Config file path (default: ~/.config/spotirip-lossless/config.json)")
 	fmt.Fprintln(writer, "  --init-config  Create a default config file and data directory")
+	fmt.Fprintln(writer, "  --export-playlist  Export Spotify playlist metadata as JSON without downloading")
 	fmt.Fprintln(writer, "  --limit        Maximum number of tracks")
 	fmt.Fprintln(writer, "  --on-duplicate skip, replace, or new (default: skip)")
 	fmt.Fprintln(writer, "  --audio-quality best, flac, ogg320, ogg160, or aac")

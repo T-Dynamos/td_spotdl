@@ -220,6 +220,7 @@ func (transport *debugTransport) RoundTrip(request *http.Request) (*http.Respons
 		base = http.DefaultTransport
 	}
 	started := time.Now()
+	transport.logger.Printf("http_request method=%s url=%s", request.Method, redactDebugURL(request.URL.String()))
 	response, err := base.RoundTrip(request)
 	fields := fmt.Sprintf("method=%s url=%s duration_ms=%d", request.Method, redactDebugURL(request.URL.String()), time.Since(started).Milliseconds())
 	if request.Body != nil && request.ContentLength == 0 {
